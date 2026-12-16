@@ -19,6 +19,25 @@ function esc(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function parseBatchApiKeys(rawText: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawLine of (rawText || "").split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const hashIdx = line.indexOf("#");
+    if (hashIdx >= 0) line = line.slice(0, hashIdx).trim();
+    for (const tok of line.split(/[\s,，;；|]+/)) {
+      const clean = tok.trim().replace(/^['"]+|['"]+$/g, "");
+      if (clean.length >= 16 && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+  }
+  return out;
+}
+
 const REVIEW_MODEL_OPTIONS: Array<{ id: string; label: string }> = [
   { id: "", label: "与主模型一致（主模型已选 Pro / 3.8 Flash 时推荐）" },
   { id: "gemini-2.5-pro", label: "自动升级至 Gemini 2.5 Pro（日常高速 + 疑难块旗舰审校）" },
@@ -494,10 +513,7 @@ export function mountAuthDialogs(root: HTMLElement): {
       if (!rawNew) return renderGeminiContent("请先在上方输入框粘贴要新增的 API Key。", true);
       try {
         const existing = await hostBridge.getPlainGeminiKeys();
-        const incoming = rawNew
-          .split(/[\r\n,;]+/)
-          .map((k) => k.trim())
-          .filter((k) => k.length >= 16);
+        const incoming = parseBatchApiKeys(rawNew);
         if (incoming.length === 0) {
           return renderGeminiContent("未识别到有效的 API Key（长度需不少于 16 位）。", true);
         }
@@ -570,10 +586,7 @@ export function mountAuthDialogs(root: HTMLElement): {
         try {
           if (rawNew.length > 0) {
             const existing = await hostBridge.getPlainGeminiKeys();
-            const incoming = rawNew
-              .split(/[\r\n,;]+/)
-              .map((k) => k.trim())
-              .filter((k) => k.length >= 16);
+            const incoming = parseBatchApiKeys(rawNew);
             if (incoming.length > 0) {
               store.geminiSummary = await hostBridge.saveGeminiKeys(
                 [...new Set([...existing, ...incoming])].join("\n"),

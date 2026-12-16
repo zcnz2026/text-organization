@@ -49,13 +49,31 @@ fn get_gemini_key_summary() -> KeySummary {
     }
 }
 
+fn parse_and_dedup_api_keys(raw_keys_text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for raw_line in raw_keys_text.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((before_comment, _)) = line.split_once('#') {
+            line = before_comment.trim();
+        }
+        for tok in line.split(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | '，' | ';' | '；' | '|')
+        }) {
+            let clean = tok.trim().trim_matches(|c| c == '"' || c == '\'');
+            if clean.len() >= 16 && !keys.iter().any(|k| k == clean) {
+                keys.push(clean.to_string());
+            }
+        }
+    }
+    keys
+}
+
 #[tauri::command]
 fn save_gemini_keys(raw_keys_text: String) -> Result<KeySummary, String> {
-    let keys: Vec<String> = raw_keys_text
-        .split(|c| c == '\n' || c == '\r' || c == ',' || c == ';')
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.len() >= 16)
-        .collect();
+    let keys = parse_and_dedup_api_keys(&raw_keys_text);
     let mut vault = load_vault();
     vault.gemini_keys = keys.clone();
     save_vault(&vault)?;

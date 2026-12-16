@@ -26,10 +26,22 @@ const MIME_MAP = {
 };
 
 function parseKeys(raw) {
-  return String(raw || "")
-    .split(/[\r\n,;]+/)
-    .map((k) => k.trim())
-    .filter((k) => k.length >= 16);
+  const seen = new Set();
+  const out = [];
+  for (const rawLine of String(raw || "").split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const hashIdx = line.indexOf("#");
+    if (hashIdx >= 0) line = line.slice(0, hashIdx).trim();
+    for (const tok of line.split(/[\s,，;；|]+/)) {
+      const clean = tok.trim().replace(/^['"]+|['"]+$/g, "");
+      if (clean.length >= 16 && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+  }
+  return out;
 }
 
 async function dispatchApi(cmd, body) {

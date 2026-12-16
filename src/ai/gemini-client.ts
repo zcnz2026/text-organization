@@ -275,13 +275,14 @@ export class GeminiPoolClient {
   }
 
   /**
-   * Tests EVERY single API key in the pool individually (one by one) so dead/unbilled keys
-   * are immediately exposed instead of being hidden behind 1 working key!
+   * Tests EVERY single API key in the pool individually with bounded parallel concurrency (up to 4)
+   * so large pools (20-100+ keys) test quickly while still isolating dead/unbilled keys accurately.
    */
   async testAllKeysIndividually(
     onProgress?: (report: KeyConnectivityReport, completed: number, total: number) => void,
   ): Promise<KeyConnectivityReport[]> {
-    const reports: KeyConnectivityReport[] = [];
+    const total = this.keys.length;
+    const reports: KeyConnectivityReport[] = new Array(total);
     const pingInput: GeminiCallInput = {
       systemInstruction: 'Return JSON {"ok": true}.',
       userPrompt: "ping",
@@ -292,47 +293,57 @@ export class GeminiPoolClient {
       },
     };
 
-    for (let i = 0; i < this.keys.length; i += 1) {
-      const key = this.keys[i];
-      const t0 = Date.now();
-      let report: KeyConnectivityReport;
-      try {
-        await this.callSingleKey<{ ok: boolean }>(key, pingInput, this.model);
-        const latencyMs = Math.max(1, Date.now() - t0);
-        recordKeyCallSuccess(key, latencyMs, this.paidUnlimited);
-        const usage = getKeyUsageView(key, this.paidUnlimited);
-        report = {
-          index: i,
-          maskedKey: maskKeyShort(key),
-          ok: true,
-          status: 200,
-          latencyMs,
-          detail: `可用 · ${this.model} (${latencyMs}ms)`,
-          callsToday: usage.callsToday,
-          limit: usage.limit,
-        };
-      } catch (err) {
-        const latencyMs = Math.max(1, Date.now() - t0);
-        const msg = err instanceof Error ? err.message : String(err);
-        const stMatch = /HTTP\s+(\d{3})/.exec(msg);
-        const code = stMatch ? Number(stMatch[1]) : undefined;
-        recordKeyCallFailure(key, code, msg, this.paidUnlimited);
-        const usage = getKeyUsageView(key, this.paidUnlimited);
-        report = {
-          index: i,
-          maskedKey: maskKeyShort(key),
-          ok: false,
-          status: code,
-          latencyMs,
-          detail: usage.lastError || msg.slice(0, 120),
-          callsToday: usage.callsToday,
-          limit: usage.limit,
-        };
-      }
-      reports.push(report);
-      onProgress?.(report, i + 1, this.keys.length);
-    }
+    let nextIdx = 0;
+    let completed = 0;
+    const concurrency = Math.max(1, Math.min(4, total));
 
+    const runWorker = async () => {
+      while (nextIdx < total) {
+        const i = nextIdx;
+        nextIdx += 1;
+        const key = this.keys[i];
+        const t0 = Date.now();
+        let report: KeyConnectivityReport;
+        try {
+          await this.callSingleKey<{ ok: boolean }>(key, pingInput, this.model);
+          const latencyMs = Math.max(1, Date.now() - t0);
+          recordKeyCallSuccess(key, latencyMs, this.paidUnlimited);
+          const usage = getKeyUsageView(key, this.paidUnlimited);
+          report = {
+            index: i,
+            maskedKey: maskKeyShort(key),
+            ok: true,
+            status: 200,
+            latencyMs,
+            detail: `可用 · ${this.model} (${latencyMs}ms)`,
+            callsToday: usage.callsToday,
+            limit: usage.limit,
+          };
+        } catch (err) {
+          const latencyMs = Math.max(1, Date.now() - t0);
+          const msg = err instanceof Error ? err.message : String(err);
+          const stMatch = /HTTP\s+(\d{3})/.exec(msg);
+          const code = stMatch ? Number(stMatch[1]) : undefined;
+          recordKeyCallFailure(key, code, msg, this.paidUnlimited);
+          const usage = getKeyUsageView(key, this.paidUnlimited);
+          report = {
+            index: i,
+            maskedKey: maskKeyShort(key),
+            ok: false,
+            status: code,
+            latencyMs,
+            detail: usage.lastError || msg.slice(0, 120),
+            callsToday: usage.callsToday,
+            limit: usage.limit,
+          };
+        }
+        reports[i] = report;
+        completed += 1;
+        onProgress?.(report, completed, total);
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
     return reports;
   }
 
@@ -452,12 +463,17 @@ export class GeminiPoolClient {
       throw new Error(`Gemini HTTP ${r.status}${r.detail ? `: ${r.detail}` : ""}`);
     }
 
-    const v1Res = await callEndpoint(vertexV1Url, { "Content-Type": "application/json" });
+    const vertexHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    };
+
+    const v1Res = await callEndpoint(vertexV1Url, vertexHeaders);
     if (v1Res.ok) return v1Res.value;
 
     let lastVertexRes = v1Res;
-    if (v1Res.status === 404 || v1Res.status === 400) {
-      const vBetaRes = await callEndpoint(vertexBetaUrl, { "Content-Type": "application/json" });
+    if (v1Res.status === 404 || v1Res.status === 403 || v1Res.status === 400) {
+      const vBetaRes = await callEndpoint(vertexBetaUrl, vertexHeaders);
       if (vBetaRes.ok) return vBetaRes.value;
       lastVertexRes = vBetaRes;
     }
